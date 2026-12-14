@@ -23,7 +23,7 @@
 <label>Zdroj <select id="import-source"><option value="files">Soubory z počítače</option><option value="youtube">YouTube odkaz</option></select></label>
 <label>Zvukové soubory <input type="file" id="files" accept="audio/*,.opus,.ogg,.m4a,.flac" multiple required></label>
 <label id="youtube-field" hidden>YouTube odkaz <input id="youtube-url" type="url" placeholder="https://www.youtube.com/watch?v=…" disabled></label>
-<p id="youtube-help" class="muted" hidden>Web připraví spouštěč pro Windows. Otevři ho ve složce se zvuky a po stažení obnov seznam tlačítkem ↻.</p>
+<p id="youtube-help" class="muted" hidden>Import vyžaduje spuštěný místní server. Zvuk se uloží do vybrané složky.</p>
 <p id="import-status" role="status"></p>
 <div class="bar"><button type="button" id="close-import">Zavřít</button><button id="submit-import">Uložit do složky</button></div>
 </form>
@@ -341,19 +341,24 @@ function youtubeVideoId(value) {
   if (!id || !/^[A-Za-z0-9_-]{11}$/.test(id)) throw new Error('Zadej HTTPS odkaz na jedno video z YouTube.');
   return id;
 }
-function youtubeLauncher(id) {
-  return [
-    '@echo off',
-    'setlocal DisableDelayedExpansion',
-    'pushd "%~dp0" || (echo Cannot open the audio folder. & pause & exit /b 1)',
-    'python -m yt_dlp --ignore-config --no-playlist --no-overwrites --windows-filenames --trim-filenames 140 --js-runtimes node -f "bestaudio[ext=m4a]/bestaudio[ext=webm]" "https://www.youtube.com/watch?v=' + id + '"',
-    'set "result=%errorlevel%"',
-    'popd',
-    'if "%result%"=="0" (echo Done. Refresh the sound list.) else (echo Download failed. See the error above.)',
-    'pause',
-    'exit /b %result%',
-    ''
-  ].join('\r\n');
+async function downloadYouTube(id) {
+  let response;
+  try {
+    response = await fetch('http://127.0.0.1:48732/api/youtube', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ url: 'https://www.youtube.com/watch?v=' + id })
+    });
+  } catch {
+    throw new Error('Spusť python server.py a otevři http://127.0.0.1:48732.');
+  }
+  if (!response.ok) {
+    const { error } = await response.json();
+    throw new Error(error);
+  }
+  const name = response.headers.get('X-Audio-Name');
+  if (!name) throw new Error('Server nevrátil název zvuku.');
+  await writeAudio(directory, decodeURIComponent(name), await response.blob());
 }
 function updateImportSource() {
   const youtube = byId('import-source').value === 'youtube';
@@ -362,7 +367,7 @@ function updateImportSource() {
   byId('youtube-field').hidden = !youtube;
   byId('youtube-help').hidden = !youtube;
   byId('youtube-url').disabled = !youtube;
-  byId('submit-import').textContent = youtube ? 'Připravit spouštěč' : 'Uložit do složky';
+  byId('submit-import').textContent = youtube ? 'Stáhnout zvuk' : 'Uložit do složky';
   byId('import-status').textContent = '';
 }
 byId('import-source').onchange = updateImportSource;
@@ -386,15 +391,15 @@ byId('import-form').onsubmit = async event => {
     if (await directory.requestPermission({ mode: 'readwrite' }) !== 'granted')
       throw new Error('Povol zápis do složky a zkus to znovu.');
     if (id) {
-      const name = await writeNewFile(directory, 'stahnout-youtube-' + id, '.cmd', youtubeLauncher(id));
-      feedback.textContent = 'Ve složce „' + directory.name + '“ otevři „' + name + '“. Po stažení zavři toto okno a klikni na ↻.';
-      return;
-    }
-    const selection = [...byId('files').files];
-    if (!selection.length) throw new Error('Vyber alespoň jeden zvukový soubor.');
-    for (const file of selection) {
-      await writeAudio(directory, file.name, file);
+      await downloadYouTube(id);
       count++;
+    } else {
+      const selection = [...byId('files').files];
+      if (!selection.length) throw new Error('Vyber alespoň jeden zvukový soubor.');
+      for (const file of selection) {
+        await writeAudio(directory, file.name, file);
+        count++;
+      }
     }
     byId('import-form').reset();
     byId('import-dialog').close();
