@@ -1,0 +1,441 @@
+<!doctype html>
+<html lang="cs">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>D&amp;D Soundboard</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#0b0b0b;color:#f5f5f5;font:16px system-ui,sans-serif}header,section,dialog{border:1px solid #494949}header,.bar,.row,.group-head,.track{display:flex;align-items:center;gap:12px}header{padding:18px 24px;flex-wrap:wrap;border-width:0 0 1px}h1,h2,h3,p{margin:0}h1{font-size:clamp(22px,3vw,34px);margin-right:12px}h2{font-size:24px}.end{margin-left:auto}button,input,select{font:inherit}button,input:not([type=range]),select{color:inherit;background:#171717;border:1px solid #626262;border-radius:7px;padding:8px 11px}button{cursor:pointer}button:hover{background:#333}button:disabled{opacity:.5;cursor:default}input[type=range]{accent-color:#aaa;width:clamp(65px,12vw,165px)}main{display:grid;grid-template-columns: minmax(0,2fr) minmax(0,3fr);gap:14px;padding:14px}section{border-radius:12px;padding:16px;min-height:70vh}.bar{justify-content:space-between;margin-bottom:14px}.search{width:100%;margin-bottom:14px}.row,.group{border:1px solid #545454;border-radius:9px;margin-bottom:10px;overflow:hidden}.row,.group-head,.track{padding:10px;flex-wrap:wrap}.label{flex:1;min-width:80px;overflow-wrap:anywhere}.group-head{background:#1b1b1b}.active .group-head{background:#f5f5f5;color:#111}.active .group-head button{background:#fff;color:#111}.track{border-top:1px solid #404040}.muted,#status{color:#bbb}.handle{cursor:grab;color:#aaa}.drop{outline:2px solid white}.group-head h3{font-size:20px}dialog{background:#101010;color:#fff;border-radius:12px;width:min(480px,95vw);padding:20px}dialog::backdrop{background:#000b}form{display:grid;gap:14px}form label{display:grid;gap:6px}#status{padding:0 24px 12px;min-height:2em}#folder{font-size:13px;color:#bbb}.volume{display:inline-flex;align-items:center;gap:6px;white-space:nowrap}.volume output{min-width:4ch;text-align:right;font-size:13px}@media(max-width:850px){main{grid-template-columns:1fr}section{min-height:0}header .end{margin-left:0}}
+</style>
+<header>
+<h1>D&amp;D Soundboard</h1>
+<button id="choose">Vybrat složku</button><button id="refresh" title="Obnovit seznam" aria-label="Obnovit seznam">↻</button>
+<button id="import">＋ Přidat zvuk</button><span id="folder"></span>
+<span class="end" id="master"></span>
+</header>
+<main>
+<section><div class="bar"><h2>Všechny zvuky</h2></div><input id="search" class="search" type="search" placeholder="Hledat zvuk" aria-label="Hledat zvuk"><div id="sounds"></div></section>
+<section><div class="bar"><h2>Skupiny</h2><button id="new-group">＋ Nová skupina</button></div><div id="groups"></div></section>
+</main>
+<p id="status" role="status"></p>
+<dialog id="import-dialog">
+<form id="import-form">
+<h2>Přidat zvuk</h2>
+<label>Zdroj <select id="import-source"><option value="files">Soubory z počítače</option><option value="youtube">YouTube odkaz</option></select></label>
+<label>Zvukové soubory <input type="file" id="files" accept="audio/*,.opus,.ogg,.m4a,.flac" multiple required></label>
+<label id="youtube-field" hidden>YouTube odkaz <input id="youtube-url" type="url" placeholder="https://www.youtube.com/watch?v=…" disabled></label>
+<p id="youtube-help" class="muted" hidden>Web připraví spouštěč pro Windows. Otevři ho ve složce se zvuky a po stažení obnov seznam tlačítkem ↻.</p>
+<p id="import-status" role="status"></p>
+<div class="bar"><button type="button" id="close-import">Zavřít</button><button id="submit-import">Uložit do složky</button></div>
+</form>
+</dialog>
+<style>[hidden]{display:none!important}</style>
+<script>
+'use strict';
+const byId = id => document.getElementById(id);
+const audioExtension = /\.(mp3|wav|ogg|opus|m4a|aac|flac|webm|aiff?)$/i;
+const stateKey = 'dnd-mix-v1';
+let saved;
+try { saved = JSON.parse(localStorage.getItem(stateKey)); } catch {}
+const state = saved ?? { master: 100, boards: {} };
+let board = { groups: [] };
+let directory;
+let files = new Map();
+const playing = new Map();
+const active = new Set();
+const expanded = new Set();
+
+function element(tag, label, className) {
+  const node = document.createElement(tag);
+  if (label) node.textContent = label;
+  if (className) node.className = className;
+  return node;
+}
+function button(label, title, action) {
+  const node = element('button', label);
+  node.type = 'button';
+  node.title = title;
+  node.setAttribute('aria-label', title);
+  node.onclick = action;
+  return node;
+}
+function volume(label, value, change, showLabel = false) {
+  const node = element('label', showLabel ? label : '', 'volume');
+  const input = element('input');
+  input.type = 'range';
+  input.min = 0;
+  input.max = 100;
+  input.value = value;
+  input.setAttribute('aria-label', label);
+  const output = element('output', value + ' %');
+  input.oninput = () => {
+    output.textContent = input.value + ' %';
+    change(Number(input.value));
+    save();
+    updateVolumes();
+  };
+  node.append(input, output);
+  return node;
+}
+function save() { localStorage.setItem(stateKey, JSON.stringify(state)); }
+function status(message) { byId('status').textContent = message; }
+function message(error) { return error.message || String(error); }
+function dbRequest(mode, operation) {
+  return new Promise((resolve, reject) => {
+    const open = indexedDB.open('dnd-mix-folder', 1);
+    open.onupgradeneeded = () => open.result.createObjectStore('settings');
+    open.onerror = () => reject(open.error);
+    open.onsuccess = () => {
+      const db = open.result;
+      const transaction = db.transaction('settings', mode);
+      const request = operation(transaction.objectStore('settings'));
+      transaction.oncomplete = () => { db.close(); resolve(request.result); };
+      transaction.onabort = () => { db.close(); reject(transaction.error); };
+    };
+  });
+}
+async function scanFolder(handle, prefix, found) {
+  for await (const entry of handle.values()) {
+    const path = prefix + entry.name;
+    if (entry.kind === 'directory') await scanFolder(entry, path + '/', found);
+    else if (audioExtension.test(entry.name)) found.set(path, entry);
+  }
+}
+async function refresh() {
+  if (!directory) return;
+  const found = new Map();
+  await scanFolder(directory, '', found);
+  files = new Map([...found].sort(([a], [b]) => a.localeCompare(b, 'cs')));
+  render();
+  status(files.size + ' zvuků ve složce ' + directory.name);
+}
+async function openFolder(handle) {
+  let records = await dbRequest('readonly', store => store.get('folders')) ?? [];
+  let record;
+  for (const candidate of records) {
+    if (await candidate.handle.isSameEntry(handle)) { record = candidate; break; }
+  }
+  if (!record) {
+    record = { id: crypto.randomUUID(), handle };
+    records.push(record);
+  }
+  stopAll();
+  active.clear();
+  expanded.clear();
+  directory = handle;
+  board = state.boards[record.id] ??= { groups: [] };
+  save();
+  byId('folder').textContent = handle.name;
+  await dbRequest('readwrite', store => store.put(records, 'folders'));
+  await dbRequest('readwrite', store => store.put(record, 'last'));
+  await refresh();
+}
+function updateVolumes() {
+  for (const voice of playing.values()) {
+    voice.audio.volume = state.master / 100 *
+      (voice.group?.volume ?? 100) / 100 * (voice.track?.volume ?? 100) / 100;
+  }
+}
+function stop(key) {
+  const voice = playing.get(key);
+  if (!voice) return;
+  playing.delete(key);
+  voice.audio.pause();
+  if (voice.url) URL.revokeObjectURL(voice.url);
+}
+function stopAll() { for (const key of playing.keys()) stop(key); }
+const trackKey = (group, track) => group.id + '/' + track.path;
+async function play(key, path, group, track) {
+  const handle = files.get(path);
+  if (!handle) { status('Zvuk ve složce chybí: ' + path); return; }
+  const voice = { audio: new Audio(), group, track };
+  playing.set(key, voice);
+  try {
+    const file = await handle.getFile();
+    if (playing.get(key) !== voice) return;
+    voice.url = URL.createObjectURL(file);
+    voice.audio.src = voice.url;
+    voice.audio.loop = track?.loop ?? false;
+    voice.audio.onended = () => { if (playing.get(key) === voice) { stop(key); render(); } };
+    updateVolumes();
+    await voice.audio.play();
+  } catch (error) {
+    if (playing.get(key) === voice) { stop(key); status(message(error)); }
+  }
+  render();
+}
+function toggleTrack(key, path, group, track) {
+  if (playing.has(key)) stop(key);
+  else void play(key, path, group, track);
+  render();
+}
+function toggleGroup(group) {
+  if (active.delete(group.id)) {
+    for (const track of group.tracks) stop(trackKey(group, track));
+  } else {
+    active.add(group.id);
+    for (const track of group.tracks) {
+      const key = trackKey(group, track);
+      if (track.auto && !playing.has(key)) void play(key, track.path, group, track);
+    }
+  }
+  render();
+}
+function addTrack(group, path) {
+  if (!files.has(path) || group.tracks.some(track => track.path === path)) return;
+  group.tracks.push({ path, volume: 100, loop: true, auto: true });
+  expanded.add(group.id);
+  save();
+  render();
+}
+function renderSounds() {
+  const panel = byId('sounds');
+  panel.replaceChildren();
+  const search = byId('search').value.toLocaleLowerCase('cs');
+  for (const path of files.keys()) {
+    if (!path.toLocaleLowerCase('cs').includes(search)) continue;
+    const row = element('div', '', 'row');
+    const handle = element('span', '⠿', 'handle');
+    handle.draggable = true;
+    handle.ondragstart = event => event.dataTransfer.setData('text/plain', path);
+    const key = 'preview/' + path;
+    const playback = button(playing.has(key) ? '■' : '▶', 'Přehrát nebo zastavit ' + path,
+      () => toggleTrack(key, path));
+    const label = element('span', path, 'label');
+    row.append(handle, playback, label);
+    if (board.groups.length) {
+      const select = element('select');
+      select.setAttribute('aria-label', 'Přidat ' + path + ' do skupiny');
+      select.add(new Option('Přidat do…', ''));
+      for (const group of board.groups) select.add(new Option(group.name, group.id));
+      select.onchange = () => {
+        const group = board.groups.find(candidate => candidate.id === select.value);
+        if (group) addTrack(group, path);
+        select.value = '';
+      };
+      row.append(select);
+    }
+    panel.append(row);
+  }
+  if (!panel.children.length) panel.append(element('p',
+    directory ? 'Žádné odpovídající zvuky.' : 'Vyber složku se zvuky.', 'muted'));
+}
+function renderTrack(group, track) {
+  const key = trackKey(group, track);
+  const row = element('div', '', 'track');
+  const playback = button(playing.has(key) ? '■' : '▶', 'Přehrát nebo zastavit ' + track.path,
+    () => toggleTrack(key, track.path, group, track));
+  playback.disabled = !files.has(track.path);
+  const label = element('span', track.path + (playback.disabled ? ' (chybí)' : ''), 'label');
+  const loop = button(track.loop ? '↻ Zap' : '↻ Vyp', 'Smyčka ' + track.path, () => {
+    track.loop = !track.loop;
+    if (playing.has(key)) playing.get(key).audio.loop = track.loop;
+    save();
+    render();
+  });
+  loop.setAttribute('aria-pressed', track.loop);
+  const auto = element('select');
+  auto.setAttribute('aria-label', 'Spuštění ' + track.path);
+  auto.add(new Option('Se skupinou', 'auto'));
+  auto.add(new Option('Ručně', 'manual'));
+  auto.value = track.auto ? 'auto' : 'manual';
+  auto.onchange = () => { track.auto = auto.value === 'auto'; save(); };
+  const remove = button('×', 'Odebrat ' + track.path + ' ze skupiny', () => {
+    stop(key);
+    group.tracks.splice(group.tracks.indexOf(track), 1);
+    save();
+    render();
+  });
+  row.append(playback, label, auto, loop, volume('Hlasitost ' + track.path, track.volume,
+    value => track.volume = value), remove);
+  return row;
+}
+function renderGroups() {
+  const panel = byId('groups');
+  panel.replaceChildren();
+  for (const group of board.groups) {
+    const open = expanded.has(group.id);
+    const running = active.has(group.id);
+    const card = element('article', '', running ? 'group active' : 'group');
+    const header = element('div', '', 'group-head');
+    const expand = button(open ? '⌄' : '›', (open ? 'Sbalit ' : 'Rozbalit ') + group.name, () => {
+      if (!expanded.delete(group.id)) expanded.add(group.id);
+      render();
+    });
+    expand.setAttribute('aria-expanded', open);
+    header.append(expand, element('h3', group.name, 'label'),
+      button(running ? '■' : '▶', (running ? 'Zastavit ' : 'Spustit ') + group.name, () => toggleGroup(group)),
+      volume('Hlasitost skupiny ' + group.name, group.volume, value => group.volume = value));
+    card.append(header);
+    if (open) {
+      for (const track of group.tracks) card.append(renderTrack(group, track));
+      const actions = element('div', '', 'track');
+      if (!group.tracks.length) actions.append(element('span', 'Přetáhni sem zvuk ze seznamu.', 'label muted'));
+      actions.append(button('Přejmenovat', 'Přejmenovat skupinu', () => {
+        const name = prompt('Název skupiny', group.name)?.trim();
+        if (name) { group.name = name; save(); render(); }
+      }), button('Smazat skupinu', 'Smazat skupinu ' + group.name, () => {
+        if (!confirm('Smazat skupinu „' + group.name + '“?')) return;
+        for (const track of group.tracks) stop(trackKey(group, track));
+        active.delete(group.id);
+        expanded.delete(group.id);
+        board.groups.splice(board.groups.indexOf(group), 1);
+        save();
+        render();
+      }));
+      card.append(actions);
+    }
+    card.ondragover = event => {
+      if (event.dataTransfer.types.includes('text/plain')) {
+        event.preventDefault();
+        card.classList.add('drop');
+      }
+    };
+    card.ondragleave = event => {
+      if (!card.contains(event.relatedTarget)) card.classList.remove('drop');
+    };
+    card.ondrop = event => {
+      event.preventDefault();
+      card.classList.remove('drop');
+      addTrack(group, event.dataTransfer.getData('text/plain'));
+    };
+    panel.append(card);
+  }
+  if (!board.groups.length) panel.append(element('p',
+    directory ? 'Vytvoř skupinu a přidej do ní zvuky.' : 'Skupiny se ukládají k vybrané složce.', 'muted'));
+}
+function render() {
+  byId('refresh').disabled = byId('import').disabled = byId('new-group').disabled = !directory;
+  renderSounds();
+  renderGroups();
+}
+async function writeAudio(folder, original, data) {
+  const clean = original.replace(/[<>:"/\\|?*\x00-\x1f]/g, '_').trim();
+  const match = clean.match(audioExtension);
+  if (!match) throw new Error('Nepodporovaný formát zvuku: ' + original);
+  return writeNewFile(folder, clean.slice(0, -match[0].length).slice(0, 130) || 'zvuk', match[0], data);
+}
+async function writeNewFile(folder, base, extension, data) {
+  const names = new Set();
+  for await (const entry of folder.values()) names.add(entry.name.toLowerCase());
+  let name = base + extension;
+  for (let count = 2; names.has(name.toLowerCase()); count++) name = base + ' (' + count + ')' + extension;
+  const handle = await folder.getFileHandle(name, { create: true });
+  const writer = await handle.createWritable();
+  try { await writer.write(data); await writer.close(); }
+  catch (error) {
+    await writer.abort().catch(() => {});
+    await folder.removeEntry(name).catch(() => {});
+    throw error;
+  }
+  return name;
+}
+function youtubeVideoId(value) {
+  const url = new URL(value);
+  let id;
+  if (url.protocol === 'https:' && url.hostname === 'youtu.be') {
+    id = url.pathname.match(/^\/([A-Za-z0-9_-]{11})\/?$/)?.[1];
+  } else if (url.protocol === 'https:' && ['youtube.com', 'www.youtube.com', 'm.youtube.com', 'music.youtube.com'].includes(url.hostname)) {
+    id = url.pathname === '/watch' ? url.searchParams.get('v')
+      : url.pathname.match(/^\/(?:shorts|live)\/([A-Za-z0-9_-]{11})\/?$/)?.[1];
+  }
+  if (!id || !/^[A-Za-z0-9_-]{11}$/.test(id)) throw new Error('Zadej HTTPS odkaz na jedno video z YouTube.');
+  return id;
+}
+function youtubeLauncher(id) {
+  return [
+    '@echo off',
+    'setlocal DisableDelayedExpansion',
+    'pushd "%~dp0" || (echo Cannot open the audio folder. & pause & exit /b 1)',
+    'python -m yt_dlp --ignore-config --no-playlist --no-overwrites --windows-filenames --trim-filenames 140 --js-runtimes node -f "bestaudio[ext=m4a]/bestaudio[ext=webm]" "https://www.youtube.com/watch?v=' + id + '"',
+    'set "result=%errorlevel%"',
+    'popd',
+    'if "%result%"=="0" (echo Done. Refresh the sound list.) else (echo Download failed. See the error above.)',
+    'pause',
+    'exit /b %result%',
+    ''
+  ].join('\r\n');
+}
+function updateImportSource() {
+  const youtube = byId('import-source').value === 'youtube';
+  byId('files').parentElement.hidden = youtube;
+  byId('files').disabled = youtube;
+  byId('youtube-field').hidden = !youtube;
+  byId('youtube-help').hidden = !youtube;
+  byId('youtube-url').disabled = !youtube;
+  byId('submit-import').textContent = youtube ? 'Připravit spouštěč' : 'Uložit do složky';
+  byId('import-status').textContent = '';
+}
+byId('import-source').onchange = updateImportSource;
+byId('import').onclick = () => {
+  byId('import-form').reset();
+  updateImportSource();
+  byId('import-dialog').showModal();
+};
+byId('close-import').onclick = () => byId('import-dialog').close();
+byId('import-dialog').oncancel = event => { if (byId('submit-import').disabled) event.preventDefault(); };
+byId('import-form').onsubmit = async event => {
+  event.preventDefault();
+  const youtube = byId('import-source').value === 'youtube';
+  const feedback = byId('import-status');
+  const controls = [...byId('import-form').querySelectorAll('button:not(:disabled),input:not(:disabled),select:not(:disabled)')];
+  controls.forEach(control => control.disabled = true);
+  feedback.textContent = 'Import probíhá…';
+  let count = 0;
+  try {
+    const id = youtube ? youtubeVideoId(byId('youtube-url').value) : null;
+    if (await directory.requestPermission({ mode: 'readwrite' }) !== 'granted')
+      throw new Error('Povol zápis do složky a zkus to znovu.');
+    if (id) {
+      const name = await writeNewFile(directory, 'stahnout-youtube-' + id, '.cmd', youtubeLauncher(id));
+      feedback.textContent = 'Ve složce „' + directory.name + '“ otevři „' + name + '“. Po stažení zavři toto okno a klikni na ↻.';
+      return;
+    }
+    const selection = [...byId('files').files];
+    if (!selection.length) throw new Error('Vyber alespoň jeden zvukový soubor.');
+    for (const file of selection) {
+      await writeAudio(directory, file.name, file);
+      count++;
+    }
+    byId('import-form').reset();
+    byId('import-dialog').close();
+  } catch (error) { feedback.textContent = message(error); }
+  finally {
+    controls.forEach(control => control.disabled = false);
+    if (count) try { await refresh(); } catch (error) { status(message(error)); }
+  }
+};
+byId('choose').onclick = async () => {
+  try {
+    if (!window.showDirectoryPicker) throw new Error('Otevři aplikaci v Chrome nebo Edge přes localhost nebo HTTPS.');
+    await openFolder(await showDirectoryPicker({ id: 'dnd-sounds', mode: 'read' }));
+  } catch (error) { if (error.name !== 'AbortError') status(message(error)); }
+};
+byId('refresh').onclick = () => refresh().catch(error => status(message(error)));
+byId('new-group').onclick = () => {
+  const name = prompt('Název nové skupiny')?.trim();
+  if (!name) return;
+  const group = { id: crypto.randomUUID(), name, volume: 100, tracks: [] };
+  board.groups.push(group);
+  expanded.add(group.id);
+  save();
+  render();
+};
+byId('search').oninput = renderSounds;
+byId('master').append(volume('Hlavní hlasitost', state.master, value => state.master = value, true));
+render();
+void (async () => {
+  try {
+    const last = await dbRequest('readonly', store => store.get('last'));
+    if (!last) return;
+    if (await last.handle.queryPermission({ mode: 'read' }) === 'granted') await openFolder(last.handle);
+    else {
+      byId('folder').append(button('Připojit ' + last.handle.name, 'Obnovit přístup ke složce', async () => {
+        try {
+          if (await last.handle.requestPermission({ mode: 'read' }) === 'granted') await openFolder(last.handle);
+        } catch (error) { status(message(error)); }
+      }));
+    }
+  } catch (error) { status(message(error)); }
+})();
+</script>
+</html>
