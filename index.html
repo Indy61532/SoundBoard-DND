@@ -349,7 +349,11 @@ function youtubeLauncher(id) {
     'python -m yt_dlp --ignore-config --no-playlist --no-overwrites --windows-filenames --trim-filenames 140 --js-runtimes node -f "bestaudio[ext=m4a]/bestaudio[ext=webm]" "https://www.youtube.com/watch?v=' + id + '"',
     'set "result=%errorlevel%"',
     'popd',
-    'if "%result%"=="0" (echo Done. Refresh the sound list.) else (echo Download failed. See the error above.)',
+    'if "%result%"=="0" (',
+    '  echo Done. Refresh the sound list.',
+    '  del /q "%~f0" & exit /b 0',
+    ')',
+    'echo Download failed. See the error above.',
     'pause',
     'exit /b %result%',
     ''
