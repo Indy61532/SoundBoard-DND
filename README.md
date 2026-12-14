@@ -9,11 +9,11 @@ Ve VS Code klikni pravým tlačítkem na `index.html` a vyber **Open with Live S
 
 ## Zvuk z YouTube na Windows
 
-1. Nainstaluj Python, Node.js a balíček `python -m pip install -U "yt-dlp[default]"`.
-2. Spusť `python server.py` a otevři [místní Soundboard](http://127.0.0.1:48732/). Server stačí spustit jednou před hraním.
-3. Vyber složku pro zvuky a použij **Přidat zvuk → YouTube odkaz → Stáhnout zvuk**. Po stažení se zvuk uloží do složky a seznam se automaticky obnoví.
+1. Vyber složku pro zvuky a otevři **Přidat zvuk → YouTube odkaz**.
+2. Vlož odkaz na video, jehož zvuk smíš stáhnout, a klikni na **Připravit spouštěč**.
+3. V Průzkumníku otevři v téže složce soubor `stahnout-youtube-….cmd`. Po dokončení obnov seznam tlačítkem **↻**.
 
-Import z YouTube používej z místní stránky. Statická verze na Vercelu umožňuje přidávání zvukových souborů z počítače.
+Spouštěč používá Python, Node.js a `yt-dlp[default]` nainstalované ve Windows. Pokud balíček chybí, spusť jednou `python -m pip install -U "yt-dlp[default]"`. Zvuk se uloží jako M4A nebo WebM. Při importu neběží místní webový server.
 
 ## GitHub a Vercel
 
