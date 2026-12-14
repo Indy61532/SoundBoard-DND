@@ -385,12 +385,15 @@ byId('import-form').onsubmit = async event => {
   controls.forEach(control => control.disabled = true);
   feedback.textContent = 'Import probíhá…';
   let count = 0;
+  let launcherCreated = false;
   try {
     const id = youtube ? youtubeVideoId(byId('youtube-url').value) : null;
     if (await directory.requestPermission({ mode: 'readwrite' }) !== 'granted')
       throw new Error('Povol zápis do složky a zkus to znovu.');
     if (id) {
       const name = await writeNewFile(directory, 'stahnout-youtube-' + id, '.cmd', youtubeLauncher(id));
+      byId('youtube-url').value = '';
+      launcherCreated = true;
       feedback.textContent = 'Ve složce „' + directory.name + '“ otevři „' + name + '“. Po stažení zavři toto okno a klikni na ↻.';
       return;
     }
@@ -405,6 +408,7 @@ byId('import-form').onsubmit = async event => {
   } catch (error) { feedback.textContent = message(error); }
   finally {
     controls.forEach(control => control.disabled = false);
+    if (launcherCreated) byId('youtube-url').focus();
     if (count) try { await refresh(); } catch (error) { status(message(error)); }
   }
 };
